@@ -4,7 +4,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.db import get_db
 from app.deps import ensure_shop_access, require_permission
-from app.models import ChannelListing, Product, ProductImage, ProductVariant
+from app.models import (
+    ChannelListing,
+    PosSaleLine,
+    Product,
+    ProductImage,
+    ProductVariant,
+)
 from app.schemas import (
     ProductCreate,
     ProductOut,
@@ -12,8 +18,10 @@ from app.schemas import (
     ProductSummaryOut,
     ProductUpdate,
 )
+from app.services import inventory as inv
 from app.services.audit import record_audit
 from app.services.catalog import apply_moderation, duplicate_skus
+from app.services.inventory import default_location_id
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -221,7 +229,7 @@ def update_product(
         raise HTTPException(status_code=404, detail="Product not found")
     ensure_shop_access(employee, product.shop_id)
 
-    updates = payload.model_dump(exclude_unset=True, exclude={"images"})
+    updates = payload.model_dump(exclude_unset=True, exclude={"images", "variants"})
     for key, value in updates.items():
         setattr(product, key, value)
     if payload.images is not None:
@@ -234,6 +242,62 @@ def update_product(
                     position=image.position if image.position else index,
                 )
             )
+
+    if payload.variants is not None:
+        location_id = default_location_id(db, product.shop_id)
+        existing_by_id = {variant.id: variant for variant in product.variants}
+        existing_by_size = {variant.size: variant for variant in product.variants}
+        kept_ids: set[int] = set()
+
+        for item in payload.variants:
+            if item.id is not None:
+                variant = existing_by_id.get(item.id)
+            else:
+                variant = existing_by_size.get(item.size)
+
+            previous_stock: int | None = None
+            if variant is None:
+                variant = ProductVariant()
+                product.variants.append(variant)
+            else:
+                kept_ids.add(variant.id)
+                previous_stock = variant.stock
+
+            variant.size = item.size
+            variant.sku = item.sku
+            variant.barcode = item.barcode
+            variant.unit_price = item.unit_price
+            variant.stock = item.stock
+            variant.raw_qty = item.stock
+
+            # Keep the inventory ledger (used by POS) in sync.
+            if (
+                previous_stock is not None
+                and location_id is not None
+                and previous_stock != item.stock
+            ):
+                inv.set_on_hand(
+                    db,
+                    variant.id,
+                    location_id,
+                    item.stock,
+                    actor_id=employee.id,
+                    reason="product edit",
+                )
+
+        # Remove variants the user deleted, unless they are referenced by an
+        # existing sale (the FK must stay valid for historical invoices).
+        for variant in product.variants:
+            if variant.id is None or variant.id in kept_ids:
+                continue
+            referenced = db.scalar(
+                select(PosSaleLine.id)
+                .where(PosSaleLine.variant_id == variant.id)
+                .limit(1)
+            )
+            if referenced is None:
+                db.delete(variant)
+
     db.flush()
     flags = apply_moderation(db, product)
     record_audit(

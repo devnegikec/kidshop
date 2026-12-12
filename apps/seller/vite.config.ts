@@ -4,6 +4,8 @@ import { resolve } from "path";
 
 export default defineConfig({
   root: __dirname,
+  // Read the shared .env at the repo root (one file for pos + seller).
+  envDir: resolve(__dirname, "../.."),
   plugins: [react()],
   resolve: {
     alias: {

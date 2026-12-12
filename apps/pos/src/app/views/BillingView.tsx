@@ -6,6 +6,7 @@ import {
   useCustomers,
   useProducts,
   useShops,
+  useStaff,
 } from "@shopkid/api";
 import type { PosSale, Product } from "@shopkid/schemas";
 import {
@@ -13,6 +14,7 @@ import {
   formatINR,
   formatINRExact,
   lineNetTotal,
+  useAuthStore,
   useCartStore,
 } from "@shopkid/state";
 import { buildInvoiceText, emailUrl, smsUrl, whatsappUrl } from "../lib/invoice";
@@ -113,6 +115,17 @@ export function BillingView({ shopId }: { shopId: string }) {
   const createCustomerMutation = useCreateCustomer();
   const { data: shops } = useShops();
   const shopName = shops?.find((shop) => shop.id === shopId)?.name ?? "ShopKid";
+  const sessionEmployee = useAuthStore((s) => s.session?.employee);
+  const { data: staff } = useStaff(shopId, true);
+  const [salesEmployeeId, setSalesEmployeeId] = useState(
+    sessionEmployee?.id ?? "",
+  );
+
+  useEffect(() => {
+    if (!salesEmployeeId && sessionEmployee) {
+      setSalesEmployeeId(sessionEmployee.id);
+    }
+  }, [salesEmployeeId, sessionEmployee]);
 
   const totals = cartTotals(lines, discount, discountType);
   const isSplit = payMethod === "Split";
@@ -188,11 +201,12 @@ export function BillingView({ shopId }: { shopId: string }) {
     );
   };
 
-  const completeSale = () => {
+  const submitSale = (status: "completed" | "draft") => {
     if (!lines.length) return;
     setMessage(null);
+    const isDraft = status === "draft";
 
-    if (isSplit && Math.abs(splitRemaining) > 0.01) {
+    if (!isDraft && isSplit && Math.abs(splitRemaining) > 0.01) {
       setMessage({
         kind: "error",
         text:
@@ -203,11 +217,13 @@ export function BillingView({ shopId }: { shopId: string }) {
       return;
     }
 
-    const payments = isSplit
-      ? Object.entries(splitPayments)
-          .map(([method, value]) => ({ method, amount: Number(value) || 0 }))
-          .filter((payment) => payment.amount > 0)
-      : [{ method: payMethod, amount: totals.total }];
+    const payments = isDraft
+      ? []
+      : isSplit
+        ? Object.entries(splitPayments)
+            .map(([method, value]) => ({ method, amount: Number(value) || 0 }))
+            .filter((payment) => payment.amount > 0)
+        : [{ method: payMethod, amount: totals.total }];
 
     const itemsPayload = lines.map((line) => ({
       productId: line.custom ? undefined : line.productId,
@@ -236,6 +252,8 @@ export function BillingView({ shopId }: { shopId: string }) {
     createSale.mutate(
       {
         customerId: customerId ?? undefined,
+        salesEmployeeId: salesEmployeeId || undefined,
+        status,
         paymentMethod: isSplit ? "Split" : payMethod,
         discountType,
         discountValue: discount,
@@ -251,7 +269,9 @@ export function BillingView({ shopId }: { shopId: string }) {
           setSplitPayments({ Cash: "", UPI: "", Card: "" });
           setMessage({
             kind: "success",
-            text: `Sale ${sale.reference} saved · ${formatINRExact(sale.total)}`,
+            text: isDraft
+              ? `Draft ${sale.reference} saved · ${formatINRExact(sale.total)}`
+              : `Sale ${sale.reference} saved · ${formatINRExact(sale.total)}`,
           });
           // Only clear if the cashier has not started/edited another cart.
           const state = useCartStore.getState();
@@ -281,6 +301,9 @@ export function BillingView({ shopId }: { shopId: string }) {
     );
   };
 
+  const completeSale = () => submitSale("completed");
+  const saveDraft = () => submitSale("draft");
+
   return (
     <div className="billing-grid">
       <section className="panel catalog-panel">
@@ -288,7 +311,7 @@ export function BillingView({ shopId }: { shopId: string }) {
           <h2>Products · {shopId.toUpperCase()}</h2>
           <div className="panel-head-actions">
             <input
-              className="search compact"
+              className="search catalog-search"
               placeholder="Search or scan barcode…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -575,8 +598,26 @@ export function BillingView({ shopId }: { shopId: string }) {
           <p className="muted small">
             {totals.count} item(s) · {customerName ?? "Walk-in"}
           </p>
+          <p className="muted small">
+            Billed by {sessionEmployee?.name ?? "—"}
+          </p>
         </div>
         <div className="checkout-meta">
+          <label>
+            <span>Sales person</span>
+            <select
+              value={salesEmployeeId}
+              onChange={(e) => setSalesEmployeeId(e.target.value)}
+            >
+              {(staff ?? (sessionEmployee ? [sessionEmployee] : [])).map(
+                (member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name} · {member.role.replace("_", " ")}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
           <label>
             <span>Invoice date</span>
             <input
@@ -645,7 +686,17 @@ export function BillingView({ shopId }: { shopId: string }) {
         >
           {createSale.isPending ? "Saving sale…" : "Complete sale"}
         </button>
-        <p className="muted tiny center">Demo payment · stock updates in the database</p>
+        <button
+          className="btn block"
+          type="button"
+          onClick={saveDraft}
+          disabled={!lines.length || createSale.isPending}
+        >
+          Save draft
+        </button>
+        <p className="muted tiny center">
+          Drafts don't move stock or update customer stats until completed.
+        </p>
         {message && <p className={`notice ${message.kind}`}>{message.text}</p>}
         {lastSale && (
           <div className="share-links">

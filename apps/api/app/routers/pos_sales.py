@@ -7,8 +7,23 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.db import get_db
 from app.deps import get_current_employee
-from app.models import Customer, Employee, PosSale, PosSaleLine, Product, ProductVariant
-from app.schemas import PosSaleCreate, PosSaleOut, PosSalePage
+from app.models import (
+    Customer,
+    Employee,
+    PosSale,
+    PosSaleLine,
+    Product,
+    ProductVariant,
+    SalesTarget,
+)
+from app.schemas import (
+    PosSaleCreate,
+    PosSaleOut,
+    PosSalePage,
+    SalesTargetIn,
+    SalesTargetOut,
+    TeamSalesSummaryOut,
+)
 from app.services import inventory as inv
 from app.services.inventory import default_location_id
 
@@ -27,6 +42,13 @@ def _discount_for(kind: str, value: Decimal, base: Decimal) -> Decimal:
     return min(value, base).quantize(MONEY)
 
 
+def _validate_sales_person(db: Session, shop_id: str, employee_id: int) -> Employee:
+    person = db.get(Employee, employee_id)
+    if person is None or person.shop_id != shop_id:
+        raise HTTPException(status_code=400, detail="Sales person is not in this shop")
+    return person
+
+
 def _validate_customer(db: Session, shop_id: str, customer_id: int) -> Customer:
     customer = db.get(Customer, customer_id)
     if customer is None or customer.shop_id != shop_id:
@@ -35,7 +57,7 @@ def _validate_customer(db: Session, shop_id: str, customer_id: int) -> Customer:
 
 
 def _prepare_lines(
-    db: Session, shop_id: str, employee_id: int, items
+    db: Session, shop_id: str, employee_id: int, items, apply_stock: bool = True
 ) -> tuple[list[dict], Decimal, int | None]:
     """Validate line items and apply stock movements.
 
@@ -87,37 +109,38 @@ def _prepare_lines(
                 else _money(product.unit_price)
             )
 
-            available = max(int(variant.stock), 0)
-            if available >= item.qty:
-                stock_qty = item.qty
-            elif item.allow_oversell:
-                stock_qty = available
-            else:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Insufficient stock for {product.name} ({size})",
-                )
-
-            if stock_qty > 0:
-                if location_id is not None:
-                    inv.ensure_stock(db, variant.id, location_id)
-                    inv.consume_sale(
-                        db, variant.id, location_id, stock_qty, actor_id=employee_id
-                    )
+            if apply_stock:
+                available = max(int(variant.stock), 0)
+                if available >= item.qty:
+                    stock_qty = item.qty
+                elif item.allow_oversell:
+                    stock_qty = available
                 else:
-                    result = db.execute(
-                        update(ProductVariant)
-                        .where(
-                            ProductVariant.id == variant.id,
-                            ProductVariant.stock >= stock_qty,
-                        )
-                        .values(stock=ProductVariant.stock - stock_qty)
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Insufficient stock for {product.name} ({size})",
                     )
-                    if result.rowcount != 1:
-                        raise HTTPException(
-                            status_code=409,
-                            detail=f"Insufficient stock for {product.name} ({size})",
+
+                if stock_qty > 0:
+                    if location_id is not None:
+                        inv.ensure_stock(db, variant.id, location_id)
+                        inv.consume_sale(
+                            db, variant.id, location_id, stock_qty, actor_id=employee_id
                         )
+                    else:
+                        result = db.execute(
+                            update(ProductVariant)
+                            .where(
+                                ProductVariant.id == variant.id,
+                                ProductVariant.stock >= stock_qty,
+                            )
+                            .values(stock=ProductVariant.stock - stock_qty)
+                        )
+                        if result.rowcount != 1:
+                            raise HTTPException(
+                                status_code=409,
+                                detail=f"Insufficient stock for {product.name} ({size})",
+                            )
 
         gross = (unit_price * item.qty).quantize(MONEY)
         line_discount = _discount_for(
@@ -211,26 +234,38 @@ def create_pos_sale(
     db: Session = Depends(get_db),
     employee: Employee = Depends(get_current_employee),
 ):
+    is_draft = payload.status == "draft"
     try:
         prepared, subtotal, _location_id = _prepare_lines(
-            db, employee.shop_id, employee.id, payload.items
+            db,
+            employee.shop_id,
+            employee.id,
+            payload.items,
+            apply_stock=not is_draft,
         )
         discount_value, discount, tax, total = _sale_totals(payload, subtotal)
-        payments, payment_method = _sale_payments(payload, total)
+        if is_draft:
+            payments, payment_method = [], payload.payment_method
+        else:
+            payments, payment_method = _sale_payments(payload, total)
+
+        if payload.sales_employee_id is not None:
+            _validate_sales_person(db, employee.shop_id, payload.sales_employee_id)
 
         if payload.customer_id is not None:
             customer = _validate_customer(db, employee.shop_id, payload.customer_id)
-            # Atomic increments avoid lost updates between concurrent sales.
-            db.execute(
-                update(Customer)
-                .where(Customer.id == customer.id)
-                .values(
-                    orders=Customer.orders + 1,
-                    visits=Customer.visits + 1,
-                    total_spend=Customer.total_spend + total,
-                    last_visit=datetime.now(timezone.utc),
+            if not is_draft:
+                # Atomic increments avoid lost updates between concurrent sales.
+                db.execute(
+                    update(Customer)
+                    .where(Customer.id == customer.id)
+                    .values(
+                        orders=Customer.orders + 1,
+                        visits=Customer.visits + 1,
+                        total_spend=Customer.total_spend + total,
+                        last_visit=datetime.now(timezone.utc),
+                    )
                 )
-            )
     except HTTPException:
         db.rollback()
         raise
@@ -252,7 +287,9 @@ def create_pos_sale(
         payment_method=payment_method,
         sale_date=payload.sale_date or date.today(),
         note=(payload.note or "").strip(),
+        status=payload.status,
         sold_by_employee_id=employee.id,
+        sales_employee_id=payload.sales_employee_id or employee.id,
     )
     db.add(sale)
     db.flush()
@@ -281,37 +318,80 @@ def update_pos_sale(
 
     old_total = _money(sale.total)
     old_customer_id = sale.customer_id
+    old_status = sale.status or "completed"
+    new_status = payload.status
     location_id = default_location_id(db, employee.shop_id)
 
     try:
-        # Return previously deducted stock before re-applying the edited lines.
-        _restore_stock(db, sale, employee, location_id)
+        # Completed sales hold stock; return it before re-applying edited lines.
+        if old_status == "completed":
+            _restore_stock(db, sale, employee, location_id)
         for line in list(sale.lines):
             sale.lines.remove(line)
         db.flush()
 
         prepared, subtotal, _location_id = _prepare_lines(
-            db, employee.shop_id, employee.id, payload.items
+            db,
+            employee.shop_id,
+            employee.id,
+            payload.items,
+            apply_stock=(new_status == "completed"),
         )
         discount_value, discount, tax, total = _sale_totals(payload, subtotal)
-        payments, payment_method = _sale_payments(payload, total)
+        if new_status == "draft":
+            payments, payment_method = [], payload.payment_method
+        else:
+            payments, payment_method = _sale_payments(payload, total)
 
+        if payload.sales_employee_id is not None:
+            _validate_sales_person(db, employee.shop_id, payload.sales_employee_id)
         if payload.customer_id is not None:
             _validate_customer(db, employee.shop_id, payload.customer_id)
 
-        # Keep lifetime spend consistent with the edited invoice total.
-        if old_customer_id is not None:
-            db.execute(
-                update(Customer)
-                .where(Customer.id == old_customer_id)
-                .values(total_spend=Customer.total_spend - old_total)
-            )
-        if payload.customer_id is not None:
-            db.execute(
-                update(Customer)
-                .where(Customer.id == payload.customer_id)
-                .values(total_spend=Customer.total_spend + total)
-            )
+        # Keep customer counters/spend consistent with the status transition.
+        if old_status == "completed" and new_status == "draft":
+            if old_customer_id is not None:
+                db.execute(
+                    update(Customer)
+                    .where(Customer.id == old_customer_id)
+                    .values(
+                        orders=Customer.orders - 1,
+                        visits=Customer.visits - 1,
+                        total_spend=Customer.total_spend - old_total,
+                    )
+                )
+        elif old_status == "completed" and new_status == "completed":
+            if old_customer_id is not None and payload.customer_id == old_customer_id:
+                db.execute(
+                    update(Customer)
+                    .where(Customer.id == old_customer_id)
+                    .values(total_spend=Customer.total_spend - old_total + total)
+                )
+            else:
+                if old_customer_id is not None:
+                    db.execute(
+                        update(Customer)
+                        .where(Customer.id == old_customer_id)
+                        .values(total_spend=Customer.total_spend - old_total)
+                    )
+                if payload.customer_id is not None:
+                    db.execute(
+                        update(Customer)
+                        .where(Customer.id == payload.customer_id)
+                        .values(total_spend=Customer.total_spend + total)
+                    )
+        elif old_status == "draft" and new_status == "completed":
+            if payload.customer_id is not None:
+                db.execute(
+                    update(Customer)
+                    .where(Customer.id == payload.customer_id)
+                    .values(
+                        orders=Customer.orders + 1,
+                        visits=Customer.visits + 1,
+                        total_spend=Customer.total_spend + total,
+                        last_visit=datetime.now(timezone.utc),
+                    )
+                )
 
         sale.customer_id = payload.customer_id
         sale.subtotal = subtotal
@@ -324,6 +404,8 @@ def update_pos_sale(
         sale.payment_method = payment_method
         sale.sale_date = payload.sale_date or sale.sale_date or date.today()
         sale.note = (payload.note or "").strip()
+        sale.status = new_status
+        sale.sales_employee_id = payload.sales_employee_id or sale.sales_employee_id
 
         for line in prepared:
             sale.lines.append(PosSaleLine(**line))
@@ -338,7 +420,12 @@ def update_pos_sale(
     return db.scalar(
         select(PosSale)
         .where(PosSale.id == sale_id)
-        .options(selectinload(PosSale.lines), joinedload(PosSale.customer))
+        .options(
+            selectinload(PosSale.lines),
+            joinedload(PosSale.customer),
+            joinedload(PosSale.sold_by),
+            joinedload(PosSale.sales_person),
+        )
     )
 
 
@@ -347,6 +434,7 @@ def list_pos_sales(
     shop_id: str = Query("s1"),
     date_from: date | None = Query(None, alias="from"),
     date_to: date | None = Query(None, alias="to"),
+    status: str | None = Query(None, pattern="^(draft|completed)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -366,12 +454,23 @@ def list_pos_sales(
         conditions.append(sale_day >= date_from)
     if date_to is not None:
         conditions.append(sale_day <= date_to)
+    if status is not None:
+        conditions.append(PosSale.status == status)
 
     total = db.scalar(select(func.count()).select_from(PosSale).where(*conditions)) or 0
+    total_value = (
+        db.scalar(select(func.coalesce(func.sum(PosSale.total), 0)).where(*conditions))
+        or 0
+    )
     stmt = (
         select(PosSale)
         .where(*conditions)
-        .options(selectinload(PosSale.lines), joinedload(PosSale.customer))
+        .options(
+            selectinload(PosSale.lines),
+            joinedload(PosSale.customer),
+            joinedload(PosSale.sold_by),
+            joinedload(PosSale.sales_person),
+        )
         .order_by(sale_day.desc(), PosSale.id.desc())
         .limit(limit)
         .offset(offset)
@@ -379,6 +478,128 @@ def list_pos_sales(
     return PosSalePage(
         items=list(db.scalars(stmt)),
         total=int(total),
+        total_value=float(total_value),
         limit=limit,
         offset=offset,
     )
+
+
+def _month_bounds(period: str) -> tuple[date, date]:
+    try:
+        year_text, month_text = period.split("-")
+        year, month = int(year_text), int(month_text)
+        start = date(year, month, 1)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail="period must be in YYYY-MM format"
+        ) from exc
+    if not 1 <= month <= 12:
+        raise HTTPException(status_code=400, detail="period must be in YYYY-MM format")
+    end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    return start, end
+
+
+@router.get("/team-summary", response_model=list[TeamSalesSummaryOut])
+def team_sales_summary(
+    shop_id: str = Query("s1"),
+    period: str | None = Query(None, pattern=r"^\d{4}-\d{2}$"),
+    db: Session = Depends(get_db),
+    employee: Employee = Depends(get_current_employee),
+):
+    """Per-salesperson sales for a month (defaults to the current month)."""
+    if employee.shop_id != shop_id:
+        raise HTTPException(status_code=403, detail="Cross-shop access denied")
+
+    period = period or date.today().strftime("%Y-%m")
+    start, end = _month_bounds(period)
+    attribution = func.coalesce(PosSale.sales_employee_id, PosSale.sold_by_employee_id)
+    sale_day = func.coalesce(PosSale.sale_date, func.date(PosSale.created_at))
+
+    rows = db.execute(
+        select(
+            attribution,
+            func.count(PosSale.id),
+            func.coalesce(func.sum(PosSale.total), 0),
+        )
+        .where(
+            PosSale.shop_id == shop_id,
+            PosSale.status == "completed",
+            sale_day >= start,
+            sale_day < end,
+        )
+        .group_by(attribution)
+    ).all()
+    sales_by_id = {
+        int(row[0]): (int(row[1]), float(row[2])) for row in rows if row[0] is not None
+    }
+
+    people = list(
+        db.scalars(
+            select(Employee)
+            .where(Employee.shop_id == shop_id, Employee.status != "disabled")
+            .order_by(Employee.name)
+        )
+    )
+    targets = {
+        target.employee_id: float(target.target_amount)
+        for target in db.scalars(
+            select(SalesTarget).where(
+                SalesTarget.shop_id == shop_id, SalesTarget.period == period
+            )
+        )
+    }
+
+    summary: list[TeamSalesSummaryOut] = []
+    for person in people:
+        orders, revenue = sales_by_id.get(person.id, (0, 0.0))
+        target = targets.get(person.id, 0.0)
+        summary.append(
+            TeamSalesSummaryOut(
+                employee_id=person.id,
+                name=person.name,
+                role=person.role,
+                orders=orders,
+                revenue=revenue,
+                target_amount=target,
+                achieved_percent=round(revenue / target * 100, 1) if target else 0.0,
+                period=period,
+            )
+        )
+    summary.sort(key=lambda item: item.revenue, reverse=True)
+    return summary
+
+
+@router.post("/targets", response_model=SalesTargetOut)
+def set_sales_target(
+    payload: SalesTargetIn,
+    db: Session = Depends(get_db),
+    employee: Employee = Depends(get_current_employee),
+):
+    """Create/update a salesperson's monthly target (admin/owner only)."""
+    if not {"staff.manage", "settings.manage"}.intersection(employee.permissions or []):
+        raise HTTPException(
+            status_code=403, detail="Missing permission to set sales targets"
+        )
+    person = _validate_sales_person(db, employee.shop_id, payload.employee_id)
+    _month_bounds(payload.period)
+
+    target = db.scalar(
+        select(SalesTarget).where(
+            SalesTarget.shop_id == employee.shop_id,
+            SalesTarget.employee_id == person.id,
+            SalesTarget.period == payload.period,
+        )
+    )
+    if target is None:
+        target = SalesTarget(
+            shop_id=employee.shop_id,
+            employee_id=person.id,
+            period=payload.period,
+            target_amount=Decimal(str(payload.target_amount)),
+        )
+        db.add(target)
+    else:
+        target.target_amount = Decimal(str(payload.target_amount))
+    db.commit()
+    db.refresh(target)
+    return target
