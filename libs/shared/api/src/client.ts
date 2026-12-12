@@ -5,6 +5,7 @@ import {
   CustomerSchema,
   EmployeeSchema,
   LoginInputSchema,
+  ManagedProductSchema,
   PosSaleSchema,
   ProductSchema,
   LedgerEntrySchema,
@@ -24,6 +25,7 @@ import {
   type EmployeeStatus,
   type LoginInput,
   type Permission,
+  type ManagedProduct,
   type PosSale,
   type Product,
   type BusinessType,
@@ -73,6 +75,18 @@ interface ApiProduct {
   is_online: boolean;
   is_not_for_sale: boolean;
   status: string;
+  brand?: string;
+  color?: string;
+  age_range?: string;
+  size_system?: string;
+  fit?: string;
+  material?: string;
+  care?: string;
+  occasion?: string;
+  season?: string;
+  gender?: string;
+  safety_info?: string;
+  moderation_state?: string;
   variants: ApiVariant[];
 }
 
@@ -130,6 +144,8 @@ export interface CreatePosSaleItem {
 
 export interface CreatePosSaleInput {
   customerId?: string;
+  salesEmployeeId?: string;
+  status?: "draft" | "completed";
   paymentMethod: string;
   discountType: "fixed" | "percentage";
   discountValue: number;
@@ -152,6 +168,7 @@ interface ApiPosSaleLine {
   discount_value: number;
   discount: number;
   line_total: number;
+  returned_qty: number;
 }
 
 interface ApiPosSale {
@@ -168,8 +185,13 @@ interface ApiPosSale {
   tax: number;
   total: number;
   payment_method: string;
+  status: string;
   sale_date: string | null;
   note: string;
+  sold_by_employee_id: number | null;
+  sold_by_name: string | null;
+  sales_employee_id: number | null;
+  sales_person_name: string | null;
   created_at: string;
   items_count: number;
   lines: ApiPosSaleLine[];
@@ -180,6 +202,11 @@ export interface Page<T> {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface PosSalePage extends Page<PosSale> {
+  /** Sum of totals across the whole filtered range. */
+  totalValue: number;
 }
 
 interface ApiEmployee {
@@ -328,6 +355,164 @@ export async function fetchProducts(
   return { ...response, items: response.items.map(mapProduct) };
 }
 
+/* ---------------------- Product management ---------------------- */
+
+export interface ManagedVariantInput {
+  id?: number;
+  size: string;
+  sku?: string | null;
+  barcode?: string | null;
+  stock: number;
+  unitPrice: number;
+}
+
+export interface UpdateManagedProductInput {
+  name: string;
+  category: string;
+  description: string;
+  unitPrice: number;
+  priceWithTax: number;
+  taxPercent: number;
+  isOnline: boolean;
+  isNotForSale: boolean;
+  brand: string;
+  color: string;
+  ageRange: string;
+  sizeSystem: string;
+  fit: string;
+  material: string;
+  care: string;
+  occasion: string;
+  season: string;
+  gender: string;
+  safetyInfo: string;
+  variants: ManagedVariantInput[];
+}
+
+export interface ImportReport {
+  kind: string;
+  shop_id: string;
+  filename: string;
+  dry_run: boolean;
+  rows_read: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: { row: number; message: string }[];
+  details: Record<string, number>;
+}
+
+function mapManagedProduct(product: ApiProduct): ManagedProduct {
+  return ManagedProductSchema.parse({
+    id: product.id,
+    shopId: product.shop_id,
+    name: product.name,
+    category: product.category,
+    description: product.description,
+    unitPrice: product.unit_price,
+    priceWithTax: product.price_with_tax,
+    taxPercent: product.tax_percent,
+    purchasePrice: product.purchase_price,
+    isOnline: product.is_online,
+    isNotForSale: product.is_not_for_sale,
+    status: product.status,
+    brand: product.brand ?? "",
+    color: product.color ?? "",
+    ageRange: product.age_range ?? "",
+    sizeSystem: product.size_system ?? "",
+    fit: product.fit ?? "",
+    material: product.material ?? "",
+    care: product.care ?? "",
+    occasion: product.occasion ?? "",
+    season: product.season ?? "",
+    gender: product.gender ?? "unisex",
+    safetyInfo: product.safety_info ?? "",
+    moderationState: product.moderation_state ?? "approved",
+    variants: (product.variants ?? []).map((variant) => ({
+      id: variant.id,
+      size: variant.size,
+      sku: variant.sku,
+      barcode: variant.barcode,
+      stock: variant.stock,
+      unitPrice: variant.unit_price,
+    })),
+  });
+}
+
+export async function fetchManagedProducts(
+  shopId: string,
+  q = "",
+  page = 1,
+  pageSize = 25,
+): Promise<Page<ManagedProduct>> {
+  const params = new URLSearchParams({
+    shop_id: shopId,
+    limit: String(pageSize),
+    offset: String((page - 1) * pageSize),
+  });
+  if (q.trim()) params.set("q", q.trim());
+  const response = await apiRequest<ApiPage<ApiProduct>>(
+    `/products?${params.toString()}`,
+  );
+  return { ...response, items: response.items.map(mapManagedProduct) };
+}
+
+export async function updateManagedProduct(
+  productId: number,
+  input: UpdateManagedProductInput,
+): Promise<ManagedProduct> {
+  const product = await apiRequest<ApiProduct>(`/products/${productId}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      name: input.name,
+      category: input.category,
+      description: input.description,
+      unit_price: input.unitPrice,
+      price_with_tax: input.priceWithTax,
+      tax_percent: input.taxPercent,
+      is_online: input.isOnline,
+      is_not_for_sale: input.isNotForSale,
+      brand: input.brand,
+      color: input.color,
+      age_range: input.ageRange,
+      size_system: input.sizeSystem,
+      fit: input.fit,
+      material: input.material,
+      care: input.care,
+      occasion: input.occasion,
+      season: input.season,
+      gender: input.gender,
+      safety_info: input.safetyInfo,
+      variants: input.variants.map((variant) => ({
+        id: variant.id,
+        size: variant.size,
+        sku: variant.sku || null,
+        barcode: variant.barcode || null,
+        stock: variant.stock,
+        unit_price: variant.unitPrice,
+      })),
+    }),
+  });
+  return mapManagedProduct(product);
+}
+
+export async function importProductsFile(
+  shopId: string,
+  file: File,
+  dryRun = false,
+): Promise<ImportReport> {
+  const form = new FormData();
+  form.append("file", file);
+  const params = new URLSearchParams({
+    shop_id: shopId,
+    dry_run: String(dryRun),
+  });
+  return apiRequest<ImportReport>(`/imports/products?${params.toString()}`, {
+    method: "POST",
+    body: form,
+  });
+}
+
 export async function fetchCustomers(
   shopId: string,
   q = "",
@@ -466,8 +651,15 @@ function mapPosSale(sale: ApiPosSale): PosSale {
     tax: sale.tax,
     total: sale.total,
     paymentMethod: sale.payment_method,
+    status: sale.status ?? "completed",
     saleDate: sale.sale_date,
     note: sale.note ?? "",
+    soldByName: sale.sold_by_name,
+    salesEmployeeId:
+      sale.sales_employee_id === null || sale.sales_employee_id === undefined
+        ? null
+        : String(sale.sales_employee_id),
+    salesPersonName: sale.sales_person_name,
     createdAt: sale.created_at,
     lines: (sale.lines ?? []).map((line) => ({
       id: String(line.id),
@@ -480,6 +672,7 @@ function mapPosSale(sale: ApiPosSale): PosSale {
       discountValue: line.discount_value,
       discount: line.discount,
       lineTotal: line.line_total,
+      returnedQty: line.returned_qty ?? 0,
     })),
   });
 }
@@ -511,24 +704,34 @@ export async function fetchPosSales(
   dateTo?: string,
   page = 1,
   pageSize = 25,
-): Promise<Page<PosSale>> {
+  status: "draft" | "completed" = "completed",
+): Promise<PosSalePage> {
   const params = new URLSearchParams({
     shop_id: shopId,
     limit: String(pageSize),
     offset: String((page - 1) * pageSize),
+    status,
   });
   if (dateFrom) params.set("from", dateFrom);
   if (dateTo) params.set("to", dateTo);
-  const response = await apiRequest<ApiPage<ApiPosSale>>(
+  const response = await apiRequest<ApiPage<ApiPosSale> & { total_value?: number }>(
     `/pos-sales?${params.toString()}`,
   );
-  return { ...response, items: response.items.map(mapPosSale) };
+  return {
+    ...response,
+    totalValue: response.total_value ?? 0,
+    items: response.items.map(mapPosSale),
+  };
 }
 
 function posSaleBody(input: CreatePosSaleInput) {
   return {
     customer_id: input.customerId ? Number(input.customerId) : undefined,
+    sales_employee_id: input.salesEmployeeId
+      ? Number(input.salesEmployeeId)
+      : undefined,
     payment_method: input.paymentMethod,
+    status: input.status ?? "completed",
     discount_type: input.discountType,
     discount_value: input.discountValue,
     sale_date: input.saleDate,
@@ -580,6 +783,214 @@ export async function updateCustomer(
     { method: "PATCH", body: JSON.stringify(input) },
   );
   return mapCustomer(customer);
+}
+
+/* ------------------------- Sales team & targets ------------------------- */
+
+interface ApiTeamSalesSummary {
+  employee_id: number;
+  name: string;
+  role: string;
+  orders: number;
+  revenue: number;
+  target_amount: number;
+  achieved_percent: number;
+  period: string;
+}
+
+export interface TeamSalesSummary {
+  employeeId: string;
+  name: string;
+  role: string;
+  orders: number;
+  revenue: number;
+  targetAmount: number;
+  achievedPercent: number;
+  period: string;
+}
+
+export async function fetchTeamSalesSummary(
+  shopId: string,
+  period?: string,
+): Promise<TeamSalesSummary[]> {
+  const params = new URLSearchParams({ shop_id: shopId });
+  if (period) params.set("period", period);
+  const rows = await apiRequest<ApiTeamSalesSummary[]>(
+    `/pos-sales/team-summary?${params.toString()}`,
+  );
+  return rows.map((row) => ({
+    employeeId: String(row.employee_id),
+    name: row.name,
+    role: row.role,
+    orders: row.orders,
+    revenue: row.revenue,
+    targetAmount: row.target_amount,
+    achievedPercent: row.achieved_percent,
+    period: row.period,
+  }));
+}
+
+export async function setSalesTarget(input: {
+  employeeId: string;
+  period: string;
+  targetAmount: number;
+}): Promise<void> {
+  await apiRequest("/pos-sales/targets", {
+    method: "POST",
+    body: JSON.stringify({
+      employee_id: Number(input.employeeId),
+      period: input.period,
+      target_amount: input.targetAmount,
+    }),
+  });
+}
+
+/* ------------------------ Returns & POS settings ------------------------ */
+
+export interface PosSetting {
+  shopId: string;
+  allowCashRefund: boolean;
+}
+
+export interface PosReturnInput {
+  lines: { lineId: number; qty: number }[];
+  resolution: "refund" | "credit_note" | "exchange";
+  exchangeItems?: CreatePosSaleItem[];
+  reason?: string;
+  note?: string;
+}
+
+interface ApiPosReturnLine {
+  id: number;
+  sale_line_id: number | null;
+  product_id: number | null;
+  variant_id: number | null;
+  product_name: string;
+  size: string;
+  qty: number;
+  unit_price: number;
+  line_total: number;
+}
+
+interface ApiPosReturn {
+  id: number;
+  reference: string;
+  shop_id: string;
+  sale_id: number;
+  customer_id: number | null;
+  resolution: string;
+  total: number;
+  refund_amount: number;
+  credit_amount: number;
+  credit_note_reference: string | null;
+  exchange_sale_id: number | null;
+  exchange_reference: string | null;
+  reason: string;
+  note: string;
+  created_at: string;
+  lines: ApiPosReturnLine[];
+}
+
+export interface PosReturnRecord {
+  id: string;
+  reference: string;
+  shopId: string;
+  saleId: string;
+  resolution: string;
+  total: number;
+  refundAmount: number;
+  creditAmount: number;
+  creditNoteReference?: string | null;
+  exchangeReference?: string | null;
+  reason: string;
+  note: string;
+  createdAt: string;
+  lines: {
+    productName: string;
+    size: string;
+    qty: number;
+    unitPrice: number;
+    lineTotal: number;
+  }[];
+}
+
+function mapPosReturn(record: ApiPosReturn): PosReturnRecord {
+  return {
+    id: String(record.id),
+    reference: record.reference,
+    shopId: record.shop_id,
+    saleId: String(record.sale_id),
+    resolution: record.resolution,
+    total: record.total,
+    refundAmount: record.refund_amount,
+    creditAmount: record.credit_amount,
+    creditNoteReference: record.credit_note_reference,
+    exchangeReference: record.exchange_reference,
+    reason: record.reason,
+    note: record.note,
+    createdAt: record.created_at,
+    lines: (record.lines ?? []).map((line) => ({
+      productName: line.product_name,
+      size: line.size,
+      qty: line.qty,
+      unitPrice: line.unit_price,
+      lineTotal: line.line_total,
+    })),
+  };
+}
+
+export async function fetchPosSettings(shopId: string): Promise<PosSetting> {
+  const setting = await apiRequest<{ shop_id: string; allow_cash_refund: boolean }>(
+    `/pos-settings?shop_id=${encodeURIComponent(shopId)}`,
+  );
+  return { shopId: setting.shop_id, allowCashRefund: setting.allow_cash_refund };
+}
+
+export async function updatePosSettings(
+  shopId: string,
+  allowCashRefund: boolean,
+): Promise<PosSetting> {
+  const setting = await apiRequest<{ shop_id: string; allow_cash_refund: boolean }>(
+    `/pos-settings?shop_id=${encodeURIComponent(shopId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ allow_cash_refund: allowCashRefund }),
+    },
+  );
+  return { shopId: setting.shop_id, allowCashRefund: setting.allow_cash_refund };
+}
+
+export async function createPosReturn(
+  saleId: string,
+  input: PosReturnInput,
+): Promise<PosReturnRecord> {
+  const record = await apiRequest<ApiPosReturn>(`/pos-returns/${saleId}`, {
+    method: "POST",
+    body: JSON.stringify({
+      lines: input.lines.map((line) => ({ line_id: line.lineId, qty: line.qty })),
+      resolution: input.resolution,
+      exchange_items: (input.exchangeItems ?? []).map((item) => ({
+        product_id: item.productId ? Number(item.productId) : undefined,
+        product_name: item.productName,
+        size: item.size,
+        qty: item.qty,
+        unit_price: item.unitPrice,
+        discount_type: item.discountType ?? "fixed",
+        discount_value: item.discountValue ?? 0,
+        allow_oversell: item.allowOversell ?? false,
+      })),
+      reason: input.reason ?? "",
+      note: input.note ?? "",
+    }),
+  });
+  return mapPosReturn(record);
+}
+
+export async function fetchPosReturns(shopId: string): Promise<PosReturnRecord[]> {
+  const rows = await apiRequest<ApiPosReturn[]>(
+    `/pos-returns?shop_id=${encodeURIComponent(shopId)}`,
+  );
+  return rows.map(mapPosReturn);
 }
 
 /* ---------------------- Seller onboarding (Phase B) ---------------------- */

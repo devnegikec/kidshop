@@ -40,6 +40,49 @@ export const ProductSchema = z.object({
 });
 export type Product = z.infer<typeof ProductSchema>;
 
+/* ------------------------------------------------------------------ */
+/* Product management (POS → Products tab)                             */
+/* ------------------------------------------------------------------ */
+
+export const ManagedVariantSchema = z.object({
+  id: z.number().optional(),
+  size: z.string(),
+  sku: z.string().nullable().optional(),
+  barcode: z.string().nullable().optional(),
+  stock: z.number().int(),
+  unitPrice: z.number(),
+});
+export type ManagedVariant = z.infer<typeof ManagedVariantSchema>;
+
+export const ManagedProductSchema = z.object({
+  id: z.number(),
+  shopId: z.string(),
+  name: z.string(),
+  category: z.string().default(""),
+  description: z.string().default(""),
+  unitPrice: z.number().default(0),
+  priceWithTax: z.number().default(0),
+  taxPercent: z.number().default(0),
+  purchasePrice: z.number().default(0),
+  isOnline: z.boolean().default(true),
+  isNotForSale: z.boolean().default(false),
+  status: z.string().default("active"),
+  brand: z.string().default(""),
+  color: z.string().default(""),
+  ageRange: z.string().default(""),
+  sizeSystem: z.string().default(""),
+  fit: z.string().default(""),
+  material: z.string().default(""),
+  care: z.string().default(""),
+  occasion: z.string().default(""),
+  season: z.string().default(""),
+  gender: z.string().default("unisex"),
+  safetyInfo: z.string().default(""),
+  moderationState: z.string().default("approved"),
+  variants: z.array(ManagedVariantSchema).default([]),
+});
+export type ManagedProduct = z.infer<typeof ManagedProductSchema>;
+
 export const VisitSchema = z.object({
   date: z.string(),
   items: z.number().int().nonnegative(),
@@ -197,6 +240,7 @@ export const PosSaleLineSchema = z.object({
   discountValue: z.number().nonnegative().default(0),
   discount: z.number().nonnegative().default(0),
   lineTotal: z.number().nonnegative(),
+  returnedQty: z.number().int().nonnegative().default(0),
 });
 export type PosSaleLine = z.infer<typeof PosSaleLineSchema>;
 
@@ -221,8 +265,12 @@ export const PosSaleSchema = z.object({
   tax: z.number(),
   total: z.number(),
   paymentMethod: z.string(),
+  status: z.string().default("completed"),
   saleDate: z.string().nullable().optional(),
   note: z.string().default(""),
+  soldByName: z.string().nullable().optional(),
+  salesEmployeeId: z.string().nullable().optional(),
+  salesPersonName: z.string().nullable().optional(),
   createdAt: z.string(),
   lines: z.array(PosSaleLineSchema).default([]),
 });

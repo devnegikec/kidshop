@@ -11,6 +11,8 @@ from pydantic import (
     model_validator,
 )
 
+# NOTE: date fields support back-dated invoices; see PosSale.sale_date.
+
 EmailLike = Annotated[
     str,
     StringConstraints(
@@ -225,6 +227,8 @@ class PosSalePaymentIn(BaseModel):
 
 class PosSaleCreate(BaseModel):
     customer_id: int | None = None
+    # Staff member who gets credit for the sale.
+    sales_employee_id: int | None = None
     payment_method: str = Field(default="Cash", min_length=1, max_length=24)
     discount: float = Field(default=0, ge=0)
     discount_type: Literal["fixed", "percentage"] = "fixed"
@@ -235,6 +239,8 @@ class PosSaleCreate(BaseModel):
     sale_date: date | None = None
     # Order note; intentionally excluded from the customer-facing invoice.
     note: str = Field(default="", max_length=2000)
+    # Save as a draft (no stock/customer impact) or complete the sale.
+    status: Literal["draft", "completed"] = "completed"
     items: list[PosSaleLineIn] = Field(min_length=1)
 
 
@@ -251,6 +257,7 @@ class PosSaleLineOut(BaseModel):
     discount_value: float = 0
     discount: float = 0
     line_total: float
+    returned_qty: int = 0
 
 
 class PosSaleOut(BaseModel):
@@ -270,9 +277,97 @@ class PosSaleOut(BaseModel):
     payment_method: str
     sale_date: date | None = None
     note: str = ""
+    status: str = "completed"
+    sold_by_employee_id: int | None = None
+    sold_by_name: str | None = None
+    sales_employee_id: int | None = None
+    sales_person_name: str | None = None
     created_at: datetime
     items_count: int
     lines: list[PosSaleLineOut] = []
+
+
+class TeamSalesSummaryOut(BaseModel):
+    employee_id: int
+    name: str
+    role: str
+    orders: int
+    revenue: float
+    target_amount: float
+    achieved_percent: float
+    period: str
+
+
+class SalesTargetIn(BaseModel):
+    employee_id: int
+    period: str = Field(pattern=r"^\d{4}-\d{2}$")
+    target_amount: float = Field(ge=0)
+
+
+class SalesTargetOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    shop_id: str
+    employee_id: int
+    period: str
+    target_amount: float
+
+
+class PosSettingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    shop_id: str
+    allow_cash_refund: bool
+
+
+class PosSettingUpdate(BaseModel):
+    allow_cash_refund: bool
+
+
+class PosReturnLineIn(BaseModel):
+    line_id: int
+    qty: int = Field(ge=1)
+
+
+class PosReturnCreate(BaseModel):
+    lines: list[PosReturnLineIn] = Field(min_length=1)
+    resolution: Literal["refund", "credit_note", "exchange"]
+    # Replacement items when resolution == "exchange".
+    exchange_items: list[PosSaleLineIn] = Field(default_factory=list)
+    reason: str = Field(default="", max_length=255)
+    note: str = Field(default="", max_length=2000)
+
+
+class PosReturnLineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    sale_line_id: int | None
+    product_id: int | None
+    variant_id: int | None
+    product_name: str
+    size: str
+    qty: int
+    unit_price: float
+    line_total: float
+
+
+class PosReturnOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    reference: str
+    shop_id: str
+    sale_id: int
+    customer_id: int | None
+    resolution: str
+    total: float
+    refund_amount: float
+    credit_amount: float
+    credit_note_reference: str | None
+    exchange_sale_id: int | None
+    exchange_reference: str | None = None
+    reason: str
+    note: str
+    created_at: datetime
+    lines: list[PosReturnLineOut] = []
 
 
 class PosSalePage(BaseModel):
@@ -280,6 +375,8 @@ class PosSalePage(BaseModel):
     total: int
     limit: int
     offset: int
+    # Sum of invoice totals across the whole filtered range (not just page).
+    total_value: float = 0
 
 
 class ImportErrorItem(BaseModel):
@@ -515,6 +612,8 @@ ChannelName = Literal["kidone", "amazon", "flipkart", "myntra"]
 
 
 class VariantInput(BaseModel):
+    # Optional id lets updates rename a size without deleting/recreating.
+    id: int | None = None
     size: Annotated[str, StringConstraints(min_length=1, max_length=60)] = "One Size"
     sku: Annotated[str, StringConstraints(max_length=64)] | None = None
     barcode: Annotated[str, StringConstraints(max_length=64)] | None = None
@@ -559,6 +658,10 @@ class ProductUpdate(BaseModel):
     unit_price: float | None = None
     price_with_tax: float | None = None
     tax_percent: float | None = None
+    purchase_price: float | None = None
+    discount_percent: float | None = None
+    is_online: bool | None = None
+    is_not_for_sale: bool | None = None
     brand: Annotated[str, StringConstraints(max_length=120)] | None = None
     color: Annotated[str, StringConstraints(max_length=64)] | None = None
     age_range: Annotated[str, StringConstraints(max_length=32)] | None = None
@@ -571,6 +674,7 @@ class ProductUpdate(BaseModel):
     gender: Annotated[str, StringConstraints(max_length=16)] | None = None
     safety_info: Annotated[str, StringConstraints(max_length=255)] | None = None
     images: list[ProductImageInput] | None = None
+    variants: list[VariantInput] | None = None
 
 
 class ChannelListingIn(BaseModel):

@@ -13,7 +13,9 @@ from app.routers import (
     imports,
     inventory,
     ops,
+    pos_returns,
     pos_sales,
+    pos_settings,
     products,
     sellers,
     shops,
@@ -59,6 +61,8 @@ app.include_router(staff.router, prefix=api_prefix)
 app.include_router(imports.router, prefix=api_prefix)
 app.include_router(assisted_orders.router, prefix=api_prefix)
 app.include_router(pos_sales.router, prefix=api_prefix)
+app.include_router(pos_returns.router, prefix=api_prefix)
+app.include_router(pos_settings.router, prefix=api_prefix)
 app.include_router(ops.router, prefix=api_prefix)
 app.include_router(sellers.router, prefix=api_prefix)
 app.include_router(catalog.router, prefix=api_prefix)
