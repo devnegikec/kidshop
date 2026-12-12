@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
-import { usePosSales, useShops, useUpdatePosSale } from "@shopkid/api";
+import {
+  usePosSales,
+  usePosSettings,
+  useShops,
+  useUpdatePosSale,
+} from "@shopkid/api";
 import type { PosSale } from "@shopkid/schemas";
 import { formatINR, formatINRExact } from "@shopkid/state";
 import { buildInvoiceText, emailUrl, smsUrl, whatsappUrl } from "../lib/invoice";
+import { ReturnModal } from "./ReturnModal";
+import { ReturnsPanel } from "./ReturnsPanel";
 import { TeamPerformance } from "./TeamPerformance";
 
 type DraftLine = {
@@ -114,6 +121,8 @@ export function SalesView({ shopId }: { shopId: string }) {
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<"completed" | "draft">("completed");
   const [actionError, setActionError] = useState("");
+  const [returningSale, setReturningSale] = useState<PosSale | null>(null);
+  const [returnNotice, setReturnNotice] = useState("");
 
   const { from, to } = rangeFor(preset, customFrom, customTo);
 
@@ -130,6 +139,7 @@ export function SalesView({ shopId }: { shopId: string }) {
     statusFilter,
   );
   const { data: shops } = useShops();
+  const { data: posSettings } = usePosSettings(shopId);
   const shopName = shops?.find((shop) => shop.id === shopId)?.name ?? "ShopKid";
   const rows = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -325,6 +335,7 @@ export function SalesView({ shopId }: { shopId: string }) {
       </div>
 
       {actionError && <p className="notice error">{actionError}</p>}
+      {returnNotice && <p className="notice success">{returnNotice}</p>}
 
       <section className="panel">
         <div className="panel-head">
@@ -412,6 +423,17 @@ export function SalesView({ shopId }: { shopId: string }) {
                         <button className="btn tiny" onClick={() => setViewingSale(sale)}>
                           View
                         </button>
+                        {sale.status !== "draft" &&
+                          sale.lines.some(
+                            (line) => line.qty > (line.returnedQty ?? 0),
+                          ) && (
+                            <button
+                              className="btn tiny"
+                              onClick={() => setReturningSale(sale)}
+                            >
+                              Return
+                            </button>
+                          )}
                       </div>
                     </td>
                   </tr>
@@ -463,6 +485,28 @@ export function SalesView({ shopId }: { shopId: string }) {
       </section>
 
       <TeamPerformance shopId={shopId} />
+      <ReturnsPanel shopId={shopId} />
+
+      {returningSale && (
+        <ReturnModal
+          sale={returningSale}
+          shopId={shopId}
+          allowCashRefund={posSettings?.allowCashRefund ?? false}
+          onClose={() => setReturningSale(null)}
+          onSuccess={(record) => {
+            setReturningSale(null);
+            setReturnNotice(
+              `Return ${record.reference} saved` +
+                (record.creditNoteReference
+                  ? ` · Credit note ${record.creditNoteReference}`
+                  : "") +
+                (record.refundAmount > 0
+                  ? ` · Refund ${formatINRExact(record.refundAmount)}`
+                  : ""),
+            );
+          }}
+        />
+      )}
 
       {viewingSale && (
         <div className="modal-backdrop" onClick={() => setViewingSale(null)}>

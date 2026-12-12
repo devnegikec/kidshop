@@ -8,8 +8,16 @@ import { AssistedOrdersView } from "./views/AssistedOrdersView";
 import { LoginView } from "./views/LoginView";
 import { ProductView } from "./views/ProductView";
 import { SalesView } from "./views/SalesView";
+import { SettingsView } from "./views/SettingsView";
 
-type Tab = "billing" | "crm" | "cross-store" | "sales" | "products" | "assisted";
+type Tab =
+  | "billing"
+  | "crm"
+  | "cross-store"
+  | "sales"
+  | "products"
+  | "assisted"
+  | "settings";
 
 const TABS: { key: Tab; label: string; icon: string }[] = [
   { key: "billing", label: "Billing", icon: "🧾" },
@@ -18,6 +26,7 @@ const TABS: { key: Tab; label: string; icon: string }[] = [
   { key: "crm", label: "CRM", icon: "👥" },
   { key: "cross-store", label: "Cross-store", icon: "🔄" },
   { key: "assisted", label: "Assisted", icon: "📦" },
+  { key: "settings", label: "Settings", icon: "⚙️" },
 ];
 
 export default function App() {
@@ -35,6 +44,9 @@ export default function App() {
   const canManageProducts = Boolean(
     session?.employee.permissions.includes("products.manage"),
   );
+  const canManageSettings = Boolean(
+    session?.employee.permissions.includes("settings.manage"),
+  );
 
   useEffect(() => {
     if (session) setShop(shopId);
@@ -43,7 +55,8 @@ export default function App() {
   useEffect(() => {
     if (tab === "sales" && !canViewSales) setTab("billing");
     if (tab === "products" && !canManageProducts) setTab("billing");
-  }, [tab, canViewSales, canManageProducts]);
+    if (tab === "settings" && !canManageSettings) setTab("billing");
+  }, [tab, canViewSales, canManageProducts, canManageSettings]);
 
   useEffect(() => {
     const onUnauthorized = () => clear();
@@ -90,7 +103,8 @@ export default function App() {
           {TABS.filter(
             (t) =>
               (t.key !== "sales" || canViewSales) &&
-              (t.key !== "products" || canManageProducts),
+              (t.key !== "products" || canManageProducts) &&
+              (t.key !== "settings" || canManageSettings),
           ).map((t) => (
             <button
               key={t.key}
@@ -109,6 +123,7 @@ export default function App() {
           {tab === "sales" && canViewSales && <SalesView shopId={shopId} />}
           {tab === "products" && canManageProducts && <ProductView shopId={shopId} />}
           {tab === "assisted" && <AssistedOrdersView shopId={shopId} />}
+          {tab === "settings" && canManageSettings && <SettingsView shopId={shopId} />}
         </main>
       </div>
     </div>

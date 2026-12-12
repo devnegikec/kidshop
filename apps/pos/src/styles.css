@@ -1486,6 +1486,125 @@ input {
   background: var(--mint);
 }
 
+/* Returns & POS settings */
+.returns-panel {
+  margin-top: 14px;
+}
+
+.return-modal {
+  width: min(760px, 100%);
+}
+
+.return-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.return-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.return-line input {
+  width: 70px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 7px;
+  font-size: 12px;
+  outline: none;
+  text-align: right;
+}
+
+.resolution-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exchange-picker {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exchange-picker h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.exchange-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 130px;
+  overflow: auto;
+}
+
+.exchange-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.exchange-option:hover {
+  border-color: var(--brand);
+}
+
+.exchange-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.return-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+  font-size: 12.5px;
+}
+
+.return-summary > div {
+  display: flex;
+  justify-content: space-between;
+}
+
+.settings-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.setting-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+
 /* Sales totals summary */
 .sales-summary {
   margin-bottom: 10px;

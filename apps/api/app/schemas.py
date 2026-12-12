@@ -257,6 +257,7 @@ class PosSaleLineOut(BaseModel):
     discount_value: float = 0
     discount: float = 0
     line_total: float
+    returned_qty: int = 0
 
 
 class PosSaleOut(BaseModel):
@@ -310,6 +311,63 @@ class SalesTargetOut(BaseModel):
     employee_id: int
     period: str
     target_amount: float
+
+
+class PosSettingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    shop_id: str
+    allow_cash_refund: bool
+
+
+class PosSettingUpdate(BaseModel):
+    allow_cash_refund: bool
+
+
+class PosReturnLineIn(BaseModel):
+    line_id: int
+    qty: int = Field(ge=1)
+
+
+class PosReturnCreate(BaseModel):
+    lines: list[PosReturnLineIn] = Field(min_length=1)
+    resolution: Literal["refund", "credit_note", "exchange"]
+    # Replacement items when resolution == "exchange".
+    exchange_items: list[PosSaleLineIn] = Field(default_factory=list)
+    reason: str = Field(default="", max_length=255)
+    note: str = Field(default="", max_length=2000)
+
+
+class PosReturnLineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    sale_line_id: int | None
+    product_id: int | None
+    variant_id: int | None
+    product_name: str
+    size: str
+    qty: int
+    unit_price: float
+    line_total: float
+
+
+class PosReturnOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    reference: str
+    shop_id: str
+    sale_id: int
+    customer_id: int | None
+    resolution: str
+    total: float
+    refund_amount: float
+    credit_amount: float
+    credit_note_reference: str | None
+    exchange_sale_id: int | None
+    exchange_reference: str | None = None
+    reason: str
+    note: str
+    created_at: datetime
+    lines: list[PosReturnLineOut] = []
 
 
 class PosSalePage(BaseModel):

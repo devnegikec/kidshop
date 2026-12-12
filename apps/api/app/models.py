@@ -312,6 +312,8 @@ class PosSaleLine(Base):
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
     # Portion of qty actually deducted from stock (0 for out-of-stock/custom).
     stock_qty: Mapped[int] = mapped_column(Integer, default=0)
+    # Total quantity already returned against this line.
+    returned_qty: Mapped[int] = mapped_column(Integer, default=0)
 
     sale: Mapped[PosSale] = relationship(back_populates="lines")
 
@@ -334,6 +336,90 @@ class SalesTarget(Base, TimestampMixin):
     # YYYY-MM
     period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)
     target_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+
+
+class PosSetting(Base, TimestampMixin):
+    """Per-shop POS policy switches."""
+
+    __tablename__ = "pos_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    shop_id: Mapped[str] = mapped_column(
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    # When false, refunds must be issued as store credit instead of cash.
+    allow_cash_refund: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class PosReturn(Base, TimestampMixin):
+    """A customer return with refund, store credit or exchange settlement."""
+
+    __tablename__ = "pos_returns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    reference: Mapped[str] = mapped_column(String(24), unique=True, nullable=False)
+    shop_id: Mapped[str] = mapped_column(
+        ForeignKey("shops.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sale_id: Mapped[int] = mapped_column(
+        ForeignKey("pos_sales.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    customer_id: Mapped[int | None] = mapped_column(
+        ForeignKey("customers.id"), nullable=True
+    )
+    # refund | credit_note | exchange
+    resolution: Mapped[str] = mapped_column(String(16), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+    credit_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+    credit_note_reference: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    exchange_sale_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pos_sales.id"), nullable=True
+    )
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    processed_by_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id"), nullable=True
+    )
+
+    exchange_sale: Mapped[PosSale | None] = relationship(
+        foreign_keys=[exchange_sale_id]
+    )
+    lines: Mapped[list["PosReturnLine"]] = relationship(
+        back_populates="return_record", cascade="all, delete-orphan"
+    )
+
+    @property
+    def exchange_reference(self) -> str | None:
+        return self.exchange_sale.reference if self.exchange_sale else None
+
+
+class PosReturnLine(Base):
+    __tablename__ = "pos_return_lines"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    return_id: Mapped[int] = mapped_column(
+        ForeignKey("pos_returns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sale_line_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pos_sale_lines.id"), nullable=True
+    )
+    product_id: Mapped[int | None] = mapped_column(
+        ForeignKey("products.id"), nullable=True
+    )
+    variant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("product_variants.id"), nullable=True
+    )
+    product_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    size: Mapped[str] = mapped_column(String(60), default="One Size")
+    qty: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"))
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+
+    return_record: Mapped[PosReturn] = relationship(back_populates="lines")
 
 
 class ImportBatch(Base, TimestampMixin):

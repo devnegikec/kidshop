@@ -168,6 +168,7 @@ interface ApiPosSaleLine {
   discount_value: number;
   discount: number;
   line_total: number;
+  returned_qty: number;
 }
 
 interface ApiPosSale {
@@ -671,6 +672,7 @@ function mapPosSale(sale: ApiPosSale): PosSale {
       discountValue: line.discount_value,
       discount: line.discount,
       lineTotal: line.line_total,
+      returnedQty: line.returned_qty ?? 0,
     })),
   });
 }
@@ -841,6 +843,154 @@ export async function setSalesTarget(input: {
       target_amount: input.targetAmount,
     }),
   });
+}
+
+/* ------------------------ Returns & POS settings ------------------------ */
+
+export interface PosSetting {
+  shopId: string;
+  allowCashRefund: boolean;
+}
+
+export interface PosReturnInput {
+  lines: { lineId: number; qty: number }[];
+  resolution: "refund" | "credit_note" | "exchange";
+  exchangeItems?: CreatePosSaleItem[];
+  reason?: string;
+  note?: string;
+}
+
+interface ApiPosReturnLine {
+  id: number;
+  sale_line_id: number | null;
+  product_id: number | null;
+  variant_id: number | null;
+  product_name: string;
+  size: string;
+  qty: number;
+  unit_price: number;
+  line_total: number;
+}
+
+interface ApiPosReturn {
+  id: number;
+  reference: string;
+  shop_id: string;
+  sale_id: number;
+  customer_id: number | null;
+  resolution: string;
+  total: number;
+  refund_amount: number;
+  credit_amount: number;
+  credit_note_reference: string | null;
+  exchange_sale_id: number | null;
+  exchange_reference: string | null;
+  reason: string;
+  note: string;
+  created_at: string;
+  lines: ApiPosReturnLine[];
+}
+
+export interface PosReturnRecord {
+  id: string;
+  reference: string;
+  shopId: string;
+  saleId: string;
+  resolution: string;
+  total: number;
+  refundAmount: number;
+  creditAmount: number;
+  creditNoteReference?: string | null;
+  exchangeReference?: string | null;
+  reason: string;
+  note: string;
+  createdAt: string;
+  lines: {
+    productName: string;
+    size: string;
+    qty: number;
+    unitPrice: number;
+    lineTotal: number;
+  }[];
+}
+
+function mapPosReturn(record: ApiPosReturn): PosReturnRecord {
+  return {
+    id: String(record.id),
+    reference: record.reference,
+    shopId: record.shop_id,
+    saleId: String(record.sale_id),
+    resolution: record.resolution,
+    total: record.total,
+    refundAmount: record.refund_amount,
+    creditAmount: record.credit_amount,
+    creditNoteReference: record.credit_note_reference,
+    exchangeReference: record.exchange_reference,
+    reason: record.reason,
+    note: record.note,
+    createdAt: record.created_at,
+    lines: (record.lines ?? []).map((line) => ({
+      productName: line.product_name,
+      size: line.size,
+      qty: line.qty,
+      unitPrice: line.unit_price,
+      lineTotal: line.line_total,
+    })),
+  };
+}
+
+export async function fetchPosSettings(shopId: string): Promise<PosSetting> {
+  const setting = await apiRequest<{ shop_id: string; allow_cash_refund: boolean }>(
+    `/pos-settings?shop_id=${encodeURIComponent(shopId)}`,
+  );
+  return { shopId: setting.shop_id, allowCashRefund: setting.allow_cash_refund };
+}
+
+export async function updatePosSettings(
+  shopId: string,
+  allowCashRefund: boolean,
+): Promise<PosSetting> {
+  const setting = await apiRequest<{ shop_id: string; allow_cash_refund: boolean }>(
+    `/pos-settings?shop_id=${encodeURIComponent(shopId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ allow_cash_refund: allowCashRefund }),
+    },
+  );
+  return { shopId: setting.shop_id, allowCashRefund: setting.allow_cash_refund };
+}
+
+export async function createPosReturn(
+  saleId: string,
+  input: PosReturnInput,
+): Promise<PosReturnRecord> {
+  const record = await apiRequest<ApiPosReturn>(`/pos-returns/${saleId}`, {
+    method: "POST",
+    body: JSON.stringify({
+      lines: input.lines.map((line) => ({ line_id: line.lineId, qty: line.qty })),
+      resolution: input.resolution,
+      exchange_items: (input.exchangeItems ?? []).map((item) => ({
+        product_id: item.productId ? Number(item.productId) : undefined,
+        product_name: item.productName,
+        size: item.size,
+        qty: item.qty,
+        unit_price: item.unitPrice,
+        discount_type: item.discountType ?? "fixed",
+        discount_value: item.discountValue ?? 0,
+        allow_oversell: item.allowOversell ?? false,
+      })),
+      reason: input.reason ?? "",
+      note: input.note ?? "",
+    }),
+  });
+  return mapPosReturn(record);
+}
+
+export async function fetchPosReturns(shopId: string): Promise<PosReturnRecord[]> {
+  const rows = await apiRequest<ApiPosReturn[]>(
+    `/pos-returns?shop_id=${encodeURIComponent(shopId)}`,
+  );
+  return rows.map(mapPosReturn);
 }
 
 /* ---------------------- Seller onboarding (Phase B) ---------------------- */

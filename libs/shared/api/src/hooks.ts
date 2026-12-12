@@ -31,7 +31,11 @@ import {
   fetchCustomerSummary,
   fetchCustomers,
   fetchManagedProducts,
+  fetchPosReturns,
   fetchPosSales,
+  fetchPosSettings,
+  createPosReturn,
+  updatePosSettings,
   fetchTeamSalesSummary,
   setSalesTarget,
   fetchInventoryLedger,
@@ -57,6 +61,9 @@ import {
   registerSeller,
   type CreatePosSaleInput,
   type ImportReport,
+  type PosReturnInput,
+  type PosReturnRecord,
+  type PosSetting,
   type UpdateManagedProductInput,
   type PayoutInput,
   type SellerLocationInput,
@@ -95,6 +102,8 @@ export const queryKeys = {
   ) => ["pos-sales", shopId, from, to, page, pageSize, status] as const,
   teamSummary: (shopId: string, period: string) =>
     ["team-summary", shopId, period] as const,
+  posSettings: (shopId: string) => ["pos-settings", shopId] as const,
+  posReturns: (shopId: string) => ["pos-returns", shopId] as const,
 };
 
 export function useShops() {
@@ -281,6 +290,55 @@ export function usePosSales(
     queryKey: queryKeys.posSales(shopId, from, to, page, pageSize, status),
     queryFn: () => fetchPosSales(shopId, from, to, page, pageSize, status),
     enabled: Boolean(shopId),
+  });
+}
+
+export function usePosSettings(shopId: string) {
+  return useQuery({
+    queryKey: queryKeys.posSettings(shopId),
+    queryFn: () => fetchPosSettings(shopId),
+    enabled: Boolean(shopId),
+  });
+}
+
+export function useUpdatePosSettings(): UseMutationResult<
+  PosSetting,
+  Error,
+  { shopId: string; allowCashRefund: boolean }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ shopId, allowCashRefund }) =>
+      updatePosSettings(shopId, allowCashRefund),
+    onSuccess: (setting) =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.posSettings(setting.shopId) }),
+  });
+}
+
+export function usePosReturns(shopId: string) {
+  return useQuery({
+    queryKey: queryKeys.posReturns(shopId),
+    queryFn: () => fetchPosReturns(shopId),
+    enabled: Boolean(shopId),
+  });
+}
+
+export function useCreatePosReturn(): UseMutationResult<
+  PosReturnRecord,
+  Error,
+  { saleId: string; shopId: string; input: PosReturnInput }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ saleId, input }) => createPosReturn(saleId, input),
+    onSuccess: (_record, variables) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.posReturns(variables.shopId) });
+      queryClient.invalidateQueries({ queryKey: ["pos-sales", variables.shopId] });
+      queryClient.invalidateQueries({ queryKey: ["products", variables.shopId] });
+      queryClient.invalidateQueries({ queryKey: ["products-summary", variables.shopId] });
+      queryClient.invalidateQueries({ queryKey: ["managed-products", variables.shopId] });
+      queryClient.invalidateQueries({ queryKey: ["customers", variables.shopId] });
+    },
   });
 }
 

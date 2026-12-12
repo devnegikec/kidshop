@@ -240,6 +240,7 @@ export const PosSaleLineSchema = z.object({
   discountValue: z.number().nonnegative().default(0),
   discount: z.number().nonnegative().default(0),
   lineTotal: z.number().nonnegative(),
+  returnedQty: z.number().int().nonnegative().default(0),
 });
 export type PosSaleLine = z.infer<typeof PosSaleLineSchema>;
 
