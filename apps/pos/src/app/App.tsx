@@ -6,15 +6,17 @@ import { CrmView } from "./views/CrmView";
 import { CrossStoreView } from "./views/CrossStoreView";
 import { AssistedOrdersView } from "./views/AssistedOrdersView";
 import { LoginView } from "./views/LoginView";
+import { ProductView } from "./views/ProductView";
 import { SalesView } from "./views/SalesView";
 
-type Tab = "billing" | "crm" | "cross-store" | "sales" | "assisted";
+type Tab = "billing" | "crm" | "cross-store" | "sales" | "products" | "assisted";
 
 const TABS: { key: Tab; label: string; icon: string }[] = [
   { key: "billing", label: "Billing", icon: "🧾" },
+  { key: "sales", label: "Orders", icon: "📋" },
+  { key: "products", label: "Products", icon: "👕" },
   { key: "crm", label: "CRM", icon: "👥" },
   { key: "cross-store", label: "Cross-store", icon: "🔄" },
-  { key: "sales", label: "Orders", icon: "📋" },
   { key: "assisted", label: "Assisted", icon: "📦" },
 ];
 
@@ -30,6 +32,9 @@ export default function App() {
       ["pos.billing", "orders.manage", "reports.view"].includes(permission),
     ),
   );
+  const canManageProducts = Boolean(
+    session?.employee.permissions.includes("products.manage"),
+  );
 
   useEffect(() => {
     if (session) setShop(shopId);
@@ -37,7 +42,8 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "sales" && !canViewSales) setTab("billing");
-  }, [tab, canViewSales]);
+    if (tab === "products" && !canManageProducts) setTab("billing");
+  }, [tab, canViewSales, canManageProducts]);
 
   useEffect(() => {
     const onUnauthorized = () => clear();
@@ -78,25 +84,33 @@ export default function App() {
         </div>
       </header>
 
-      <nav className="tabs" aria-label="Sections">
-        {TABS.filter((t) => t.key !== "sales" || canViewSales).map((t) => (
-          <button
-            key={t.key}
-            className={`tab ${tab === t.key ? "active" : ""}`}
-            onClick={() => setTab(t.key)}
-          >
-            <span aria-hidden>{t.icon}</span> {t.label}
-          </button>
-        ))}
-      </nav>
+      <div className="app-body">
+        <nav className="sidebar" aria-label="Sections">
+          <p className="sidebar-label">Workspace</p>
+          {TABS.filter(
+            (t) =>
+              (t.key !== "sales" || canViewSales) &&
+              (t.key !== "products" || canManageProducts),
+          ).map((t) => (
+            <button
+              key={t.key}
+              className={`nav-item ${tab === t.key ? "active" : ""}`}
+              onClick={() => setTab(t.key)}
+            >
+              <span aria-hidden>{t.icon}</span> {t.label}
+            </button>
+          ))}
+        </nav>
 
-      <main className="main">
-        {tab === "billing" && <BillingView shopId={shopId} />}
-        {tab === "crm" && <CrmView shopId={shopId} />}
-        {tab === "cross-store" && <CrossStoreView shopId={shopId} />}
-        {tab === "sales" && canViewSales && <SalesView shopId={shopId} />}
-        {tab === "assisted" && <AssistedOrdersView shopId={shopId} />}
-      </main>
+        <main className="main">
+          {tab === "billing" && <BillingView shopId={shopId} />}
+          {tab === "crm" && <CrmView shopId={shopId} />}
+          {tab === "cross-store" && <CrossStoreView shopId={shopId} />}
+          {tab === "sales" && canViewSales && <SalesView shopId={shopId} />}
+          {tab === "products" && canManageProducts && <ProductView shopId={shopId} />}
+          {tab === "assisted" && <AssistedOrdersView shopId={shopId} />}
+        </main>
+      </div>
     </div>
   );
 }

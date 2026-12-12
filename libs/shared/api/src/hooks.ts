@@ -12,6 +12,7 @@ import type {
   Employee,
   EmployeeStatus,
   LoginInput,
+  ManagedProduct,
   PayoutInfo,
   PosSale,
   SellerLocation,
@@ -29,8 +30,13 @@ import {
   fetchCrossStoreAvailability,
   fetchCustomerSummary,
   fetchCustomers,
+  fetchManagedProducts,
   fetchPosSales,
+  fetchTeamSalesSummary,
+  setSalesTarget,
   fetchInventoryLedger,
+  importProductsFile,
+  updateManagedProduct,
   fetchInventoryStock,
   fetchLowStock,
   fetchProductSummary,
@@ -50,6 +56,8 @@ import {
   backfillInventory,
   registerSeller,
   type CreatePosSaleInput,
+  type ImportReport,
+  type UpdateManagedProductInput,
   type PayoutInput,
   type SellerLocationInput,
   type SellerProfileInput,
@@ -62,6 +70,8 @@ export const queryKeys = {
   shops: ["shops"] as const,
   products: (shopId: string, q = "", page = 1, pageSize = 30) =>
     ["products", shopId, q, page, pageSize] as const,
+  managedProducts: (shopId: string, q = "", page = 1, pageSize = 25) =>
+    ["managed-products", shopId, q, page, pageSize] as const,
   customers: (shopId: string, q = "", page = 1, pageSize = 50) =>
     ["customers", shopId, q, page, pageSize] as const,
   customerSummary: (shopId: string) => ["customers-summary", shopId] as const,
@@ -75,8 +85,16 @@ export const queryKeys = {
   inventoryLedger: (locationId: number | null, variantId?: number) =>
     ["inventory-ledger", locationId, variantId ?? null] as const,
   lowStock: (locationId: number | null) => ["low-stock", locationId] as const,
-  posSales: (shopId: string, from = "", to = "", page = 1, pageSize = 25) =>
-    ["pos-sales", shopId, from, to, page, pageSize] as const,
+  posSales: (
+    shopId: string,
+    from = "",
+    to = "",
+    page = 1,
+    pageSize = 25,
+    status = "completed",
+  ) => ["pos-sales", shopId, from, to, page, pageSize, status] as const,
+  teamSummary: (shopId: string, period: string) =>
+    ["team-summary", shopId, period] as const,
 };
 
 export function useShops() {
@@ -93,6 +111,52 @@ export function useProducts(
     queryKey: queryKeys.products(shopId, q, page, pageSize),
     queryFn: () => fetchProducts(shopId, q, page, pageSize),
     enabled: Boolean(shopId),
+  });
+}
+
+export function useManagedProducts(
+  shopId: string,
+  q = "",
+  page = 1,
+  pageSize = 25,
+) {
+  return useQuery({
+    queryKey: queryKeys.managedProducts(shopId, q, page, pageSize),
+    queryFn: () => fetchManagedProducts(shopId, q, page, pageSize),
+    enabled: Boolean(shopId),
+  });
+}
+
+export function useUpdateManagedProduct(): UseMutationResult<
+  ManagedProduct,
+  Error,
+  { productId: number; input: UpdateManagedProductInput }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ productId, input }) => updateManagedProduct(productId, input),
+    onSuccess: (product) => {
+      queryClient.invalidateQueries({ queryKey: ["managed-products", product.shopId] });
+      queryClient.invalidateQueries({ queryKey: ["products", product.shopId] });
+      queryClient.invalidateQueries({ queryKey: ["products-summary", product.shopId] });
+    },
+  });
+}
+
+export function useImportProducts(): UseMutationResult<
+  ImportReport,
+  Error,
+  { shopId: string; file: File; dryRun?: boolean }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ shopId, file, dryRun }) =>
+      importProductsFile(shopId, file, dryRun),
+    onSuccess: (report) => {
+      queryClient.invalidateQueries({ queryKey: ["managed-products", report.shop_id] });
+      queryClient.invalidateQueries({ queryKey: ["products", report.shop_id] });
+      queryClient.invalidateQueries({ queryKey: ["products-summary", report.shop_id] });
+    },
   });
 }
 
@@ -211,11 +275,37 @@ export function usePosSales(
   to: string,
   page = 1,
   pageSize = 25,
+  status: "draft" | "completed" = "completed",
 ) {
   return useQuery({
-    queryKey: queryKeys.posSales(shopId, from, to, page, pageSize),
-    queryFn: () => fetchPosSales(shopId, from, to, page, pageSize),
+    queryKey: queryKeys.posSales(shopId, from, to, page, pageSize, status),
+    queryFn: () => fetchPosSales(shopId, from, to, page, pageSize, status),
     enabled: Boolean(shopId),
+  });
+}
+
+export function useTeamSalesSummary(shopId: string, period: string) {
+  return useQuery({
+    queryKey: queryKeys.teamSummary(shopId, period),
+    queryFn: () => fetchTeamSalesSummary(shopId, period),
+    enabled: Boolean(shopId && period),
+  });
+}
+
+export function useSetSalesTarget(): UseMutationResult<
+  void,
+  Error,
+  { employeeId: string; period: string; targetAmount: number; shopId: string }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ employeeId, period, targetAmount }) =>
+      setSalesTarget({ employeeId, period, targetAmount }),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.teamSummary(variables.shopId, variables.period),
+      });
+    },
   });
 }
 

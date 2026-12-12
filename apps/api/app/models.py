@@ -246,6 +246,8 @@ class PosSale(Base, TimestampMixin):
     tax: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
     total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
     payment_method: Mapped[str] = mapped_column(String(24), default="Cash")
+    # draft | completed. Drafts do not touch stock or customer stats.
+    status: Mapped[str] = mapped_column(String(16), default="completed", index=True)
     # Business date of the invoice; may be back-dated. Falls back to created_at.
     sale_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     # Free-text order note. Deliberately NOT printed on the customer invoice.
@@ -253,8 +255,16 @@ class PosSale(Base, TimestampMixin):
     sold_by_employee_id: Mapped[int | None] = mapped_column(
         ForeignKey("employees.id"), nullable=True
     )
+    # Salesperson credited with the sale (may differ from the cashier).
+    sales_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id"), nullable=True, index=True
+    )
 
     customer: Mapped[Customer | None] = relationship()
+    sold_by: Mapped[Employee | None] = relationship(foreign_keys=[sold_by_employee_id])
+    sales_person: Mapped[Employee | None] = relationship(
+        foreign_keys=[sales_employee_id]
+    )
     lines: Mapped[list["PosSaleLine"]] = relationship(
         back_populates="sale", cascade="all, delete-orphan"
     )
@@ -262,6 +272,14 @@ class PosSale(Base, TimestampMixin):
     @property
     def customer_name(self) -> str | None:
         return self.customer.name if self.customer else None
+
+    @property
+    def sold_by_name(self) -> str | None:
+        return self.sold_by.name if self.sold_by else None
+
+    @property
+    def sales_person_name(self) -> str | None:
+        return self.sales_person.name if self.sales_person else None
 
     @property
     def items_count(self) -> int:
@@ -296,6 +314,26 @@ class PosSaleLine(Base):
     stock_qty: Mapped[int] = mapped_column(Integer, default=0)
 
     sale: Mapped[PosSale] = relationship(back_populates="lines")
+
+
+class SalesTarget(Base, TimestampMixin):
+    """Monthly revenue target for a salesperson (one row per employee/month)."""
+
+    __tablename__ = "sales_targets"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "employee_id", "period", name="uq_sales_target"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    shop_id: Mapped[str] = mapped_column(
+        ForeignKey("shops.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    employee_id: Mapped[int] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # YYYY-MM
+    period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)
+    target_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
 
 
 class ImportBatch(Base, TimestampMixin):

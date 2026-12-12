@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { usePosSales, useShops, useUpdatePosSale } from "@shopkid/api";
 import type { PosSale } from "@shopkid/schemas";
-import { formatINR } from "@shopkid/state";
+import { formatINR, formatINRExact } from "@shopkid/state";
 import { buildInvoiceText, emailUrl, smsUrl, whatsappUrl } from "../lib/invoice";
+import { TeamPerformance } from "./TeamPerformance";
 
 type DraftLine = {
   productId?: string;
@@ -36,6 +37,18 @@ const PRESETS: { key: Preset; label: string }[] = [
   { key: "last_year", label: "Last year" },
   { key: "custom", label: "Custom" },
 ];
+
+function formatSaleDate(sale: PosSale) {
+  if (sale.saleDate) {
+    return new Date(`${sale.saleDate}T00:00:00`).toLocaleDateString("en-IN", {
+      dateStyle: "medium",
+    });
+  }
+  return new Date(sale.createdAt).toLocaleString("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
 
 const iso = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
@@ -99,14 +112,23 @@ export function SalesView({ shopId }: { shopId: string }) {
   const [customFrom, setCustomFrom] = useState(today);
   const [customTo, setCustomTo] = useState(today);
   const [page, setPage] = useState(1);
+  const [statusFilter, setStatusFilter] = useState<"completed" | "draft">("completed");
+  const [actionError, setActionError] = useState("");
 
   const { from, to } = rangeFor(preset, customFrom, customTo);
 
   useEffect(() => {
     setPage(1);
-  }, [preset, customFrom, customTo]);
+  }, [preset, customFrom, customTo, statusFilter]);
 
-  const { data, isLoading } = usePosSales(shopId, from, to, page, PAGE_SIZE);
+  const { data, isLoading } = usePosSales(
+    shopId,
+    from,
+    to,
+    page,
+    PAGE_SIZE,
+    statusFilter,
+  );
   const { data: shops } = useShops();
   const shopName = shops?.find((shop) => shop.id === shopId)?.name ?? "ShopKid";
   const rows = data?.items ?? [];
@@ -125,6 +147,19 @@ export function SalesView({ shopId }: { shopId: string }) {
   );
   const [draftDiscountValue, setDraftDiscountValue] = useState(0);
   const [editError, setEditError] = useState("");
+  const [viewingSale, setViewingSale] = useState<PosSale | null>(null);
+
+  const printInvoice = () => {
+    const cleanup = () => {
+      document.body.classList.remove("printing-invoice");
+      window.removeEventListener("afterprint", cleanup);
+    };
+    document.body.classList.add("printing-invoice");
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    // Fallback for browsers that do not fire `afterprint`.
+    window.setTimeout(cleanup, 1000);
+  };
 
   const openEditor = (sale: PosSale) => {
     setEditingSale(sale);
@@ -163,6 +198,7 @@ export function SalesView({ shopId }: { shopId: string }) {
         saleId: editingSale.id,
         customerId: editingSale.customerId ?? undefined,
         paymentMethod: editingSale.paymentMethod,
+        status: editingSale.status === "draft" ? "draft" : "completed",
         discountType: draftDiscountType,
         discountValue: draftDiscountValue,
         taxPercent: 5,
@@ -190,6 +226,39 @@ export function SalesView({ shopId }: { shopId: string }) {
     );
   };
 
+  const completeDraft = (sale: PosSale) => {
+    setActionError("");
+    updateSale.mutate(
+      {
+        saleId: sale.id,
+        customerId: sale.customerId ?? undefined,
+        salesEmployeeId: sale.salesEmployeeId ?? undefined,
+        status: "completed",
+        paymentMethod: sale.paymentMethod,
+        discountType: sale.discountType,
+        discountValue: sale.discountValue,
+        taxPercent: 5,
+        saleDate: sale.saleDate ?? sale.createdAt.slice(0, 10),
+        note: sale.note ?? "",
+        payments: [],
+        items: sale.lines.map((line) => ({
+          productId: line.productId ?? undefined,
+          productName: line.productId ? undefined : line.productName,
+          size: line.size,
+          qty: line.qty,
+          unitPrice: line.unitPrice,
+          discountType: line.discountType,
+          discountValue: line.discountValue,
+          allowOversell: true,
+        })),
+      },
+      {
+        onSuccess: () => setStatusFilter("completed"),
+        onError: (error) => setActionError(error.message),
+      },
+    );
+  };
+
   return (
     <div className="orders-view">
       <div className="stat-row sales-summary">
@@ -211,6 +280,19 @@ export function SalesView({ shopId }: { shopId: string }) {
 
       <div className="filter-row">
         <div className="preset-chips">
+          <button
+            className={`preset-chip ${statusFilter === "completed" ? "active" : ""}`}
+            onClick={() => setStatusFilter("completed")}
+          >
+            Completed
+          </button>
+          <button
+            className={`preset-chip ${statusFilter === "draft" ? "active" : ""}`}
+            onClick={() => setStatusFilter("draft")}
+          >
+            Drafts
+          </button>
+          <span className="filter-divider" />
           {PRESETS.map((item) => (
             <button
               key={item.key}
@@ -242,9 +324,11 @@ export function SalesView({ shopId }: { shopId: string }) {
         )}
       </div>
 
+      {actionError && <p className="notice error">{actionError}</p>}
+
       <section className="panel">
         <div className="panel-head">
-          <h2>Sales orders</h2>
+          <h2>{statusFilter === "draft" ? "Draft bills" : "Sales orders"}</h2>
           <span className="muted tiny">
             {from} → {to} · {total} order(s)
           </span>
@@ -264,13 +348,18 @@ export function SalesView({ shopId }: { shopId: string }) {
                   <th>Payment</th>
                   <th className="right">Total</th>
                   <th>Share</th>
-                  <th>Edit</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((sale) => (
                   <tr key={sale.id}>
-                    <td className="strong">{sale.reference}</td>
+                    <td className="strong">
+                      {sale.reference}
+                      {sale.status === "draft" && (
+                        <span className="badge draft"> Draft</span>
+                      )}
+                    </td>
                     <td className="muted">
                       {sale.saleDate
                         ? new Date(`${sale.saleDate}T00:00:00`).toLocaleDateString(
@@ -307,9 +396,23 @@ export function SalesView({ shopId }: { shopId: string }) {
                       </div>
                     </td>
                     <td>
-                      <button className="btn tiny" onClick={() => openEditor(sale)}>
-                        Edit
-                      </button>
+                      <div className="row-actions compact">
+                        {sale.status === "draft" && (
+                          <button
+                            className="btn tiny primary"
+                            disabled={updateSale.isPending}
+                            onClick={() => completeDraft(sale)}
+                          >
+                            Complete
+                          </button>
+                        )}
+                        <button className="btn tiny" onClick={() => openEditor(sale)}>
+                          Edit
+                        </button>
+                        <button className="btn tiny" onClick={() => setViewingSale(sale)}>
+                          View
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -358,6 +461,201 @@ export function SalesView({ shopId }: { shopId: string }) {
           </div>
         </div>
       </section>
+
+      <TeamPerformance shopId={shopId} />
+
+      {viewingSale && (
+        <div className="modal-backdrop" onClick={() => setViewingSale(null)}>
+          <div
+            className="modal-card invoice-modal"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h2>Invoice {viewingSale.reference}</h2>
+              <div className="row-actions compact">
+                <button className="btn tiny primary" onClick={printInvoice}>
+                  Print / Save PDF
+                </button>
+                <button className="link" onClick={() => setViewingSale(null)}>
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const sale = viewingSale;
+              const gross = sale.lines.reduce(
+                (sum, line) => sum + line.unitPrice * line.qty,
+                0,
+              );
+              const lineDiscount = sale.lines.reduce(
+                (sum, line) => sum + line.discount,
+                0,
+              );
+              const discountLabel =
+                sale.discountType === "percentage"
+                  ? `Discount (${sale.discountValue}%)`
+                  : "Discount";
+              const payments = sale.payments.length
+                ? sale.payments
+                : [{ method: sale.paymentMethod, amount: sale.total }];
+
+              return (
+                <>
+                  <div className="invoice-paper">
+                    <div className="invoice-brand">
+                      <div>
+                        <p className="invoice-shop">{shopName}</p>
+                        <p className="muted tiny">Retail invoice</p>
+                      </div>
+                      <div className="invoice-meta">
+                        <p className="strong">{sale.reference}</p>
+                        <p className="muted tiny">{formatSaleDate(sale)}</p>
+                      </div>
+                    </div>
+
+                    <div className="invoice-parties">
+                      <div>
+                        <span className="muted tiny">Billed to</span>
+                        <p className="strong">
+                          {sale.customerName ?? "Walk-in customer"}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="muted tiny">Payment</span>
+                        <p className="strong">{sale.paymentMethod}</p>
+                      </div>
+                    </div>
+
+                    <table className="invoice-lines">
+                      <thead>
+                        <tr>
+                          <th>Item</th>
+                          <th className="right">Qty</th>
+                          <th className="right">Price</th>
+                          <th className="right">Disc.</th>
+                          <th className="right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sale.lines.map((line) => (
+                          <tr key={line.id}>
+                            <td>
+                              <strong>{line.productName}</strong>
+                              <span className="muted tiny"> · {line.size}</span>
+                            </td>
+                            <td className="right">{line.qty}</td>
+                            <td className="right">{formatINRExact(line.unitPrice)}</td>
+                            <td className="right">
+                              {line.discount > 0
+                                ? `− ${formatINRExact(line.discount)}`
+                                : "—"}
+                            </td>
+                            <td className="right strong">
+                              {formatINRExact(line.lineTotal)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <div className="invoice-totals">
+                      <div>
+                        <span>Gross</span>
+                        <span>{formatINRExact(gross)}</span>
+                      </div>
+                      {lineDiscount > 0 && (
+                        <div>
+                          <span>Item discounts</span>
+                          <span>− {formatINRExact(lineDiscount)}</span>
+                        </div>
+                      )}
+                      <div>
+                        <span>Subtotal</span>
+                        <span>{formatINRExact(sale.subtotal)}</span>
+                      </div>
+                      {sale.discount > 0 && (
+                        <div>
+                          <span>{discountLabel}</span>
+                          <span>− {formatINRExact(sale.discount)}</span>
+                        </div>
+                      )}
+                      <div>
+                        <span>Tax</span>
+                        <span>{formatINRExact(sale.tax)}</span>
+                      </div>
+                      <div className="invoice-total-row">
+                        <span>Total</span>
+                        <span>{formatINRExact(sale.total)}</span>
+                      </div>
+                    </div>
+
+                    <div className="invoice-payments">
+                      <span className="muted tiny">Paid via</span>
+                      {payments.map((payment, index) => (
+                        <span className="badge" key={`${payment.method}-${index}`}>
+                          {payment.method} {formatINRExact(payment.amount)}
+                        </span>
+                      ))}
+                    </div>
+
+                    <p className="invoice-foot muted tiny">
+                      Thank you for shopping with {shopName}.
+                    </p>
+                  </div>
+
+                  <div className="invoice-details">
+                    <div>
+                      <span className="muted tiny">Reference</span>
+                      <p className="strong">{sale.reference}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Date</span>
+                      <p>{formatSaleDate(sale)}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Customer</span>
+                      <p>{sale.customerName ?? "Walk-in"}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Items</span>
+                      <p>{sale.itemsCount}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Payment method</span>
+                      <p>{sale.paymentMethod}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Status</span>
+                      <p>{sale.status === "draft" ? "Draft" : "Completed"}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Billed by</span>
+                      <p>{sale.soldByName ?? "—"}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Sales person</span>
+                      <p>{sale.salesPersonName ?? sale.soldByName ?? "—"}</p>
+                    </div>
+                    <div>
+                      <span className="muted tiny">Total</span>
+                      <p className="strong">{formatINRExact(sale.total)}</p>
+                    </div>
+                    {sale.note && (
+                      <div className="full">
+                        <span className="muted tiny">
+                          Internal note (not on invoice)
+                        </span>
+                        <p>{sale.note}</p>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {editingSale && (
         <div className="modal-backdrop" onClick={() => setEditingSale(null)}>
